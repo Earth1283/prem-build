@@ -8,11 +8,21 @@ downloadable jar.
 """
 import json
 import os
+import shutil
 import urllib.request
 from datetime import datetime, timezone
 
 REPO = os.environ.get("REPO", "Earth1283/prem-build")
 TOKEN = os.environ.get("GITHUB_TOKEN", "")
+PRODUCTS = {
+    "IRIS": ("Iris", "World generation, reimagined.", "Generate custom terrain, biomes and structures for your next Minecraft world.", "VolmitSoftware/Iris"),
+    "MCMMO": ("mcMMO", "Every swing earns experience.", "Turn mining, fishing and combat into RPG skills with unlockable abilities.", "mcMMO-Dev/mcMMO"),
+    "ECO": ("EcoItems", "Make every item your own.", "Create custom weapons, tools and armor with effects that trigger as players use them.", "Auxilor/EcoItems"),
+    "COREPROTECT": ("CoreProtect", "Undo the damage.", "Inspect block changes and roll back griefing in a specific area or time range.", "playPro/coreProtect"),
+    "NASCRAFT": ("Nascraft", "A market that moves with you.", "Let supply and demand set item prices as players trade on your server.", "Bounser/Nascraft"),
+}
+
+
 TEMPLATE_PATH = os.environ.get("TEMPLATE_PATH", "site/template.html")
 OUT_DIR = os.environ.get("OUT_DIR", "dist")
 
@@ -119,8 +129,8 @@ def resolve_plugin(key):
             release_url = fallback["release_url"]
         else:
             tag, jar, url = tag or "unavailable", jar or "—", url or "#"
-            size = size or 0
-            date_str = human_date(None)
+            size = size or None
+            date_str = "—"
             release_url = f"https://github.com/{REPO}/releases"
         status_class = "status--fail" if result == "failure" else "status--unknown"
         status_text = "Failed" if result == "failure" else "Unknown"
@@ -152,10 +162,25 @@ def main():
         "DEPLOY_TIME": datetime.now(timezone.utc).strftime("%-d %b %Y, %H:%M UTC"),
     }
 
-    for key in PLUGINS:
+    start, rest = html.split("<!-- product -->")
+    panel, end = rest.split("<!-- end product -->")
+    panels = []
+    nav = []
+    for key, (name, slogan, description, source) in PRODUCTS.items():
         data = resolve_plugin(key)
+        data.update(KEY=key, NAME=name, SLOGAN=slogan, DESCRIPTION=description, SOURCE=source)
+        item = panel
         for field, value in data.items():
-            replacements[f"{key}_{field}"] = str(value)
+            item = item.replace("{{" + field + "}}", str(value))
+        if data["URL"] == "#":
+            item = item.replace('href="#" download>Download', 'href="' + data["RELEASE_URL"] + '">Releases')
+        if key == "IRIS":
+            item = item.replace("<h2>Iris</h2>", "<h1>Iris</h1>", 1)
+        panels.append(item)
+        nav.append(f'<a href="#{key}">{name}</a>')
+    html = start.replace("{{NAV}}", "".join(nav)) + "".join(panels) + end
+    shutil.copytree(os.path.join(os.path.dirname(__file__), "assets"),
+                    os.path.join(OUT_DIR, "assets"), dirs_exist_ok=True)
 
     for placeholder, value in replacements.items():
         html = html.replace("{{" + placeholder + "}}", value)
