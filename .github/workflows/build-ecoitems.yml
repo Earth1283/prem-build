@@ -72,19 +72,18 @@ jobs:
         id: release-info
         run: |
           RELEASE_DATE=$(date +'%Y-%m-%d')
-          TAG_DATE=$(date +'%Y%m%d')
           BUILD_DATE=$(date -u +'%Y-%m-%d %H:%M:%S UTC')
+          UPSTREAM_SHA=$(git -C ./ecoitem-source rev-parse HEAD)
 
           cat << EOF > release_body.md
           Automated build of EcoItems
-          - Commit: ${{ github.sha }}
+          - Upstream commit: $UPSTREAM_SHA
           - Java: 21
           - Build date: $BUILD_DATE
           EOF
 
-          TAG="auto-build-${TAG_DATE}"
+          TAG="auto-build-$(date -u +'%Y%m%d%H%M%S')"
           echo "release_date=$RELEASE_DATE" >> $GITHUB_OUTPUT
-          echo "tag_date=$TAG_DATE" >> $GITHUB_OUTPUT
           echo "tag_name=$TAG" >> $GITHUB_OUTPUT
           echo "download_url=https://github.com/${{ github.repository }}/releases/download/$TAG/${{ steps.locate-jar.outputs.jar_name }}" >> $GITHUB_OUTPUT
 

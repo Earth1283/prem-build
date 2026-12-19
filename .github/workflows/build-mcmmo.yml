@@ -54,7 +54,9 @@ jobs:
         id: release-info
         run: |
           JAR_PATH="mcMMO/target/mcMMO.jar"
-          TAG="mcMMO-build-${{ github.run_number }}"
+          UPSTREAM_SHA=$(git -C ./mcMMO rev-parse HEAD)
+          TAG="mcMMO-build-$(date -u +'%Y%m%d%H%M%S')"
+          echo "upstream_sha=$UPSTREAM_SHA" >> "$GITHUB_OUTPUT"
           echo "tag_name=$TAG" >> "$GITHUB_OUTPUT"
           echo "jar_name=$(basename "$JAR_PATH")" >> "$GITHUB_OUTPUT"
           echo "file_size=$(stat -c%s "$JAR_PATH")" >> "$GITHUB_OUTPUT"
@@ -65,15 +67,15 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v1
         with:
-          # The tag name for the release. Uses the run number to ensure uniqueness.
+          # The tag name for the release.
           tag_name: ${{ steps.release-info.outputs.tag_name }}
 
-          name: mcMMO Build ${{ github.run_number }}
+          name: mcMMO Build ${{ steps.release-info.outputs.tag_name }}
 
           # A description for the release body.
           body: |
             This is an automated build of mcMMO.
-            Triggered by commit: ${{ github.sha }}
+            - Upstream commit: ${{ steps.release-info.outputs.upstream_sha }}
 
           # Specifies the files to upload as release assets.
           files: mcMMO/target/mcMMO.jar

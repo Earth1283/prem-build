@@ -34,6 +34,20 @@ PLUGINS = {
     "NASCRAFT": {"tag_prefix": "nascraft-build"},
 }
 
+_ALL_RELEASES_CACHE = None
+
+
+def load_existing_releases():
+    raw = os.environ.get("EXISTING_RELEASES_JSON", "").strip()
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except json.JSONDecodeError as exc:
+        print(f"warning: invalid EXISTING_RELEASES_JSON: {exc}")
+        return {}
+
 
 def human_size(num_bytes):
     try:
@@ -57,6 +71,35 @@ def human_date(iso_or_none):
         return datetime.now(timezone.utc).strftime("%-d %b %Y")
 
 
+def _load_all_releases():
+    global _ALL_RELEASES_CACHE
+    if _ALL_RELEASES_CACHE is not None:
+        return _ALL_RELEASES_CACHE
+
+    headers = {"Accept": "application/vnd.github+json"}
+    if TOKEN:
+        headers["Authorization"] = f"Bearer {TOKEN}"
+
+    all_releases = []
+    for page in range(1, 9):  # up to 800 releases
+        url = f"https://api.github.com/repos/{REPO}/releases?per_page=100&page={page}"
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                releases = json.load(resp)
+        except Exception as exc:  # network / API issues shouldn't break the deploy
+            print(f"warning: release lookup failed (page {page}): {exc}")
+            break
+        if not releases:
+            break
+        all_releases.extend(releases)
+        if len(releases) < 100:
+            break
+
+    _ALL_RELEASES_CACHE = all_releases
+    return _ALL_RELEASES_CACHE
+
+
 def fetch_latest_release(tag_prefix):
     """Fallback: ask the GitHub API for the newest release matching a tag prefix.
 
@@ -67,23 +110,16 @@ def fetch_latest_release(tag_prefix):
     prefix, and pick the one with the highest numeric suffix in its tag
     (e.g. mcMMO-build-373 > mcMMO-build-99, auto-build-20260812 > ...-20260811).
     """
-    headers = {"Accept": "application/vnd.github+json"}
-    if TOKEN:
-        headers["Authorization"] = f"Bearer {TOKEN}"
-
-    matches = []
-    for page in range(1, 9):  # up to 800 releases
-        url = f"https://api.github.com/repos/{REPO}/releases?per_page=100&page={page}"
-        req = urllib.request.Request(url, headers=headers)
-        try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                releases = json.load(resp)
-        except Exception as exc:  # network / API issues shouldn't break the deploy
-            print(f"warning: release lookup failed for {tag_prefix} (page {page}): {exc}")
-            break
-        if not releases:
-            break
-        matches.extend(r for r in releases if r.get("tag_name", "").startswith(tag_prefix))
+    matches = [
+        r
+        for r in _load_all_releases()
+        if not r.get("draft")
+        and r.get("assets")
+        and (
+            r.get("tag_name", "") == tag_prefix
+            or r.get("tag_name", "").startswith(tag_prefix + "-")
+        )
+    ]
 
     if not matches:
         return None
@@ -98,10 +134,7 @@ def fetch_latest_release(tag_prefix):
 
     matches.sort(key=suffix, reverse=True)
     latest = matches[0]
-    assets = latest.get("assets") or []
-    if not assets:
-        return None
-    asset = assets[0]
+    asset = latest["assets"][0]
     return {
         "tag": latest["tag_name"],
         "jar": asset["name"],
@@ -112,33 +145,48 @@ def fetch_latest_release(tag_prefix):
     }
 
 
-def resolve_plugin(key):
+def resolve_plugin(key, existing_releases=None):
     result = os.environ.get(f"{key}_RESULT", "")
     tag = os.environ.get(f"{key}_TAG", "")
     jar = os.environ.get(f"{key}_JAR", "")
     url = os.environ.get(f"{key}_URL", "")
     size = os.environ.get(f"{key}_SIZE", "")
 
-    used_fallback = result != "success" or not (tag and jar and url)
+    if result == "success" and tag and jar and url:
+        return {
+            "STATUS_CLASS": "status--pass",
+            "STATUS_TEXT": "Passing",
+            "TAG": tag,
+            "JAR": jar,
+            "URL": url,
+            "SIZE": human_size(size),
+            "DATE": human_date(None),
+            "RELEASE_URL": f"https://github.com/{REPO}/releases/tag/{tag}",
+        }
 
-    if used_fallback:
-        fallback = fetch_latest_release(PLUGINS[key]["tag_prefix"])
-        if fallback:
-            tag, jar, url, size = fallback["tag"], fallback["jar"], fallback["url"], fallback["size"]
-            date_str = human_date(fallback["date"])
-            release_url = fallback["release_url"]
+    fallback = (existing_releases or {}).get(key) or fetch_latest_release(
+        PLUGINS[key]["tag_prefix"]
+    )
+    if fallback:
+        tag = fallback["tag"]
+        jar = fallback["jar"]
+        url = fallback["url"]
+        size = fallback["size"]
+        date_str = human_date(fallback.get("date"))
+        release_url = fallback.get("release_url", f"https://github.com/{REPO}/releases")
+        if result == "skipped":
+            status_class, status_text = "status--pass", "Up to date"
+        elif result == "failure":
+            status_class, status_text = "status--fail", "Failed"
         else:
-            tag, jar, url = tag or "unavailable", jar or "—", url or "#"
-            size = size or None
-            date_str = "—"
-            release_url = f"https://github.com/{REPO}/releases"
+            status_class, status_text = "status--unknown", "Unknown"
+    else:
+        tag, jar, url = tag or "unavailable", jar or "—", url or "#"
+        size = size or None
+        date_str = "—"
+        release_url = f"https://github.com/{REPO}/releases"
         status_class = "status--fail" if result == "failure" else "status--unknown"
         status_text = "Failed" if result == "failure" else "Unknown"
-    else:
-        date_str = human_date(None)
-        release_url = f"https://github.com/{REPO}/releases/tag/{tag}"
-        status_class = "status--pass"
-        status_text = "Passing"
 
     return {
         "STATUS_CLASS": status_class,
@@ -166,8 +214,9 @@ def main():
     panel, end = rest.split("<!-- end product -->")
     panels = []
     nav = []
+    existing_releases = load_existing_releases()
     for key, (name, slogan, description, source) in PRODUCTS.items():
-        data = resolve_plugin(key)
+        data = resolve_plugin(key, existing_releases)
         data.update(KEY=key, NAME=name, SLOGAN=slogan, DESCRIPTION=description, SOURCE=source)
         item = panel
         for field, value in data.items():

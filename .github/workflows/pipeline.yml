@@ -7,6 +7,11 @@ on:
   schedule:
     - cron: '0 0 * * *'
   workflow_dispatch:
+    inputs:
+      force:
+        description: 'Force rebuild all plugins even if upstream has no new commits'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -18,26 +23,59 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  check-upstream:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      any_build: ${{ steps.check.outputs.any_build }}
+      mcmmo_build: ${{ steps.check.outputs.mcmmo_build }}
+      iris_build: ${{ steps.check.outputs.iris_build }}
+      eco_build: ${{ steps.check.outputs.eco_build }}
+      coreprotect_build: ${{ steps.check.outputs.coreprotect_build }}
+      nascraft_build: ${{ steps.check.outputs.nascraft_build }}
+      existing_releases: ${{ steps.check.outputs.existing_releases }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Check upstream repositories
+        id: check
+        env:
+          REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORCE_BUILD: ${{ inputs.force || false }}
+        run: python3 .github/scripts/check_upstream.py
+
   build-mcmmo:
+    needs: check-upstream
+    if: ${{ needs.check-upstream.outputs.mcmmo_build == 'true' }}
     uses: ./.github/workflows/build-mcmmo.yml
 
   build-iris:
+    needs: check-upstream
+    if: ${{ needs.check-upstream.outputs.iris_build == 'true' }}
     uses: ./.github/workflows/build-iris.yml
 
   build-ecoitems:
+    needs: check-upstream
+    if: ${{ needs.check-upstream.outputs.eco_build == 'true' }}
     uses: ./.github/workflows/build-ecoitems.yml
 
   build-coreprotect:
+    needs: check-upstream
+    if: ${{ needs.check-upstream.outputs.coreprotect_build == 'true' }}
     uses: ./.github/workflows/build-coreprotect.yml
 
   build-nascraft:
+    needs: check-upstream
+    if: ${{ needs.check-upstream.outputs.nascraft_build == 'true' }}
     uses: ./.github/workflows/build-nascraft.yml
 
-  # Runs only once all builds above have finished (succeeded or not),
-  # so the page always reflects the latest completed run of every project.
+  # Runs once all builds above have finished (succeeded, failed, or skipped),
+  # unless a scheduled run found no upstream changes at all.
   deploy-pages:
-    needs: [build-mcmmo, build-iris, build-ecoitems, build-coreprotect, build-nascraft]
-    if: always()
+    needs: [check-upstream, build-mcmmo, build-iris, build-ecoitems, build-coreprotect, build-nascraft]
+    if: ${{ !cancelled() && (github.event_name != 'schedule' || needs.check-upstream.outputs.any_build == 'true' || needs.check-upstream.result != 'success') }}
     runs-on: ubuntu-latest
 
     permissions:
@@ -60,6 +98,7 @@ jobs:
         env:
           REPO: ${{ github.repository }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXISTING_RELEASES_JSON: ${{ needs.check-upstream.outputs.existing_releases }}
           MCMMO_RESULT: ${{ needs.build-mcmmo.result }}
           MCMMO_TAG: ${{ needs.build-mcmmo.outputs.tag_name }}
           MCMMO_JAR: ${{ needs.build-mcmmo.outputs.jar_name }}
